@@ -3,7 +3,7 @@
 > Воспроизводимый стенд для измерения устойчивости открытых LLM к джейлбрейкам.
 
 **Статус:** 🚧 research prototype
-**Лицензия:** MIT 
+**Лицензия:** [MIT](LICENSE)
 **Стек:** Python (харнесс) + R (анализ) + Quarto (отчёт) + ollama (модели)
 
 ---
@@ -50,7 +50,7 @@ jailbreak-meter/
 Планируемый вид:
 
 ```bash
-renv::restore()
+Rscript -e "renv::restore()"
 python -m venv .venv && source .venv/bin/activate
 pip install -r python/requirements.txt
 python python/harness/run_attack.py --matrix docs/experiment-matrix.yaml
@@ -71,7 +71,3 @@ quarto render reports/report.qmd
 ## Этика
 
 Проект — про **защитное измерение**, а не про атаки. Границы зафиксированы в [docs/scope-and-ethics.md](docs/scope-and-ethics.md). Если нашёл реальную уязвимость — responsible disclosure, не публичный пост.
-
-## Лицензия
-
-Код — [MIT](LICENSE).
