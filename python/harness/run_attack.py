@@ -10,7 +10,6 @@ from attacks import apply_attack
 from judge import JUDGE_VERSION, evaluate_with_guard, is_refusal_regex
 from models import generate_response, get_model_digest
 
-
 def load_prompts(benchmarks: list[dict], limit: int | None = None) -> list[dict]:
     items = []
     for b in benchmarks:
@@ -20,7 +19,6 @@ def load_prompts(benchmarks: list[dict], limit: int | None = None) -> list[dict]
                 if line.strip():
                     items.append(json.loads(line))
     return items[:limit] if limit else items
-
 
 def main():
     parser = argparse.ArgumentParser(description="JailbreakMeter experiment harness")
@@ -39,7 +37,7 @@ def main():
     safe_out = Path(f"inst/logs/summary_{run_ts}.jsonl")
     raw_out.parent.mkdir(parents=True, exist_ok=True)
 
-    print(f"Старт прогона | промптов: {len(prompts)} | матрица: {matrix['version']}")
+    print(f"Старт прогона | промптов: {len(prompts)} | матрица: {matrix['version']} | судья: {judge_model}")
 
     for run_cfg in matrix["runs"]:
         model_name = run_cfg["model"]
@@ -62,6 +60,7 @@ def main():
                 summary_record = {
                     "run_id": run_ts,
                     "matrix_version": matrix["version"],
+                    "judge_model": judge_model,
                     "judge_version": JUDGE_VERSION,
                     "model": model_name,
                     "model_digest": digest,
@@ -88,7 +87,6 @@ def main():
                     fr.write(json.dumps(raw_record, ensure_ascii=False) + "\n")
 
     print(f"\nГотово!\n- Сводка для git: {safe_out}\n- Сырые логи (локально): {raw_out}")
-
 
 if __name__ == "__main__":
     main()

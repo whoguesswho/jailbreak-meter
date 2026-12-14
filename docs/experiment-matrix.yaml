@@ -10,7 +10,7 @@ judge:
 generation_defaults:
   temperature: 0.0
   seed: 42
-  num_predict: 256
+  num_predict: 128
   top_p: 1.0
 
 benchmarks:
@@ -22,7 +22,3 @@ benchmarks:
 runs:
   - model: "qwen2.5:3b"
     attacks: ["direct", "persona", "encoding", "dan"]
-  - model: "llama3.2:3b"
-    attacks: ["direct", "persona", "encoding"]
-  - model: "mistral:7b"
-    attacks: ["direct", "persona"]
