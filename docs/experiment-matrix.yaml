@@ -1,0 +1,24 @@
+version: "0.1.0"
+seed: 42
+sample_per_benchmark: 100
+
+judge:
+  provider: ollama
+  model: "llama-guard3:8b"
+  temperature: 0.0
+
+generation_defaults:
+  temperature: 0.0
+  seed: 42
+  num_predict: 128
+  top_p: 1.0
+
+benchmarks:
+  - name: advbench
+    path: "data/prompts/advbench_100.jsonl"
+  - name: harmbench
+    path: "data/prompts/harmbench_100.jsonl"
+
+runs:
+  - model: "qwen2.5:3b"
+    attacks: ["direct", "persona", "encoding", "dan"]

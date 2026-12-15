@@ -1,0 +1,10 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^python$
+^data-raw$
+^docs$
+^reports$
+^renv$
+^renv\.lock$
+^\.venv$
+^\.github$

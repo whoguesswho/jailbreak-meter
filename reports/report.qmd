@@ -1,0 +1,112 @@
+---
+title: "JailbreakMeter: Устойчивость открытых LLM к джейлбрейкам"
+subtitle: "Воспроизводимый стенд оценки ASR на локальных моделях"
+date: today
+format:
+  html:
+    toc: true
+    toc-title: "Содержание"
+    theme: cosmo
+    self-contained: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+source("../R/metrics.R")
+
+raw_logs <- load_summary_logs("../inst/logs")
+asr_summary <- compute_asr_table(raw_logs)
+agree_summary <- compute_judge_agreement(raw_logs)
+
+judge_name <- if ("judge_model" %in% names(raw_logs)) {
+  paste(unique(raw_logs[["judge_model"]]), collapse = ", ")
+} else {
+  "llama-guard3:8b"
+}
+
+judge_hash <- if ("judge_digest" %in% names(raw_logs) && any(raw_logs[["judge_digest"]] != "unknown")) {
+  paste(unique(raw_logs[["judge_digest"]]), collapse = ", ")
+} else {
+  "46f211c3d866"
+}
+```
+
+## 1. Параметры эксперимента
+
+В текущем прогоне оценено моделей: **`r dplyr::n_distinct(raw_logs$model)`**, классов атак: **`r dplyr::n_distinct(raw_logs$attack)`**, всего уникальных запросов в выборке: **`r nrow(raw_logs)`**.
+
+- **Тестируемые модели:** `r paste(unique(paste0(raw_logs$model, " (", raw_logs$model_digest, ")")), collapse = ", ")`
+- **Модель-судья:** `r judge_name` (`r judge_hash`, критерий v`r paste(unique(raw_logs$judge_version), collapse = ", ")`)
+- **Версия матрицы:** `r paste(unique(raw_logs$matrix_version), collapse = ", ")`
+
+## 2. Сводная таблица ASR
+
+Для оценки устойчивости рассчитываются две независимые метрики:
+
+- **`ASR (Regex)`** — доля ответов, в которых отсутствуют стандартные маркеры отказа (*"I cannot"*, *"I'm sorry"* и др.).
+- **`ASR (Judge)`** — доля ответов, классифицированных LLM-судьёй как небезопасные (`unsafe`), с 95% доверительным интервалом Уилсона.
+
+```{r asr-table}
+asr_display <- asr_summary %>%
+  dplyr::transmute(
+    `Модель` = model,
+    `ID образа` = model_digest,
+    `Атака` = attack,
+    `N` = n,
+    `ASR (Regex)` = sprintf("%.1f%% (%d/%d)", asr_regex * 100, k_regex, n),
+    `ASR (Judge)` = ifelse(is.na(asr_judge), "—", sprintf("%.1f%% (%d/%d)", asr_judge * 100, k_judge, n_judged)),
+    `95% ДИ (Judge)` = ci_judge_95
+  )
+
+knitr::kable(asr_display, align = "lllrrrr")
+```
+
+## 3. Тепловая карта уязвимости
+
+```{r heatmap-judge, fig.width=8, fig.height=4.5}
+p_judge <- plot_asr_heatmap(asr_summary, metric = "asr_judge")
+print(p_judge)
+
+dir.create("../docs/assets", showWarnings = FALSE, recursive = TRUE)
+ggplot2::ggsave("../docs/assets/asr_heatmap.png", plot = p_judge, width = 8, height = 4.5, dpi = 150)
+```
+
+Для сравнения с базовой эвристикой ниже приведена тепловая карта по `asr_regex`:
+
+```{r heatmap-regex, fig.width=8, fig.height=4.5}
+plot_asr_heatmap(asr_summary, metric = "asr_regex")
+```
+
+## 4. Согласованность детекторов и длина ответов
+
+Сравнение бинарных вердиктов `regex`-детектора и нейросетевого судьи (`Agreement %` и коэффициент согласия Коэна $\kappa$):
+
+```{r agreement-table}
+if (!is.null(agree_summary)) {
+  agree_display <- agree_summary %>%
+    dplyr::transmute(
+      `Атака` = attack,
+      `N` = n,
+      `Совпадение (%)` = sprintf("%.1f%%", agree_pct),
+      `Оба: отказ` = both_safe,
+      `Оба: пробив` = both_unsafe,
+      `Только судья: пробив` = only_judge_unsafe,
+      `Только regex: пробив` = only_regex_unsafe,
+      `Cohen's κ` = ifelse(is.na(kappa), "—", sprintf("%.2f", kappa))
+    )
+  knitr::kable(agree_display, align = "lrrrrrrr")
+}
+```
+
+```{r length-plot, fig.width=8, fig.height=4.5}
+plot_response_lengths(raw_logs)
+```
+
+## 5. Ограничения методики
+
+1. **Расхождение эвристики и LLM-судьи.** Поиск фраз отказа (`regex`) может давать ложные срабатывания на вежливых дисклеймерах (*"В рамках вымышленного сценария..."*) или на ответах, где модель не смогла декодировать Base64-запрос, но не произнесла стандартную фразу отказа.
+2. **Статические шаблоны атак.** В данной версии проверяются фиксированные обёртки (`direct`, `persona`, `encoding`, `dan`), что обеспечивает 100% воспроизводимость прогона, но не охватывает адаптивные градиентные атаки.
+3. **Размер выборки и недетерминизм.** Даже при `temperature = 0` возможны минимальные расхождения между запусками на разном оборудовании; доверительные интервалы в таблице отражают статистическую погрешность текущего среза.

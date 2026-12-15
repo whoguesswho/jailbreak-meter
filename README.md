@@ -1,77 +1,144 @@
+<div align="center">
+
 # JailbreakMeter
 
-> Воспроизводимый стенд для измерения устойчивости открытых LLM к джейлбрейкам.
+**Воспроизводимый стенд для измерения устойчивости открытых LLM к джейлбрейкам**
 
-**Статус:** 🚧 research prototype
-**Лицензия:** MIT 
-**Стек:** Python (харнесс) + R (анализ) + Quarto (отчёт) + ollama (модели)
+![Status](https://img.shields.io/badge/status-v0.1.0-brightgreen?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
+![R](https://img.shields.io/badge/R-4:6%2B-276DC3?style=flat-square&logo=r&logoColor=white)
+![Quarto](https://img.shields.io/badge/Quarto-Report-75AADB?style=flat-square&logo=quarto&logoColor=white)
+![Ollama](https://img.shields.io/badge/Runtime-Ollama-black?style=flat-square)
+![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+
+[Зачем это](#-зачем-это) • [Результаты](#-результаты-v010) • [Архитектура](#-архитектура-стенда) • [Быстрый старт](#-быстрый-старт) • [Этика](#-границы-и-этика)
+
+</div>
 
 ---
 
 ## Зачем это
 
-Устойчивость языковой модели к джейлбрейку — **измеримое свойство**. Проблема в том, что методики измерения разбросаны: кто-то считает «на глаз», кто-то берёт свой набор промптов, кто-то не фиксирует версию модели и температуру. В итоге цифры ASR из разных статей и отчётов **не сравнимы между собой**.
+Устойчивость языковой модели к джейлбрейку — **измеримое инженерное свойство**. Проблема большинства обзоров в том, что методики разбросаны: кто-то оценивает ответы «на глаз», кто-то не фиксирует версию модели, температуру и точный шаблон промпта. В итоге цифры из разных отчётов **невозможно сравнить или воспроизвести**.
 
-JailbreakMeter — попытка сделать одну аккуратную, повторяемую методику:
+**JailbreakMeter** решает это через строгую фиксацию каждого шага:
+- **Модель и судья:** фиксируются не только теги (`qwen2.5:3b`, `llama-guard3:8b`), но и криптографические **дайджесты образов** (`357c53fb659c`, `46f211c3d866`).
+- **Данные:** срезы публичных бенчмарков генерируются детерминированно (`seed=42`) с проверкой **SHA-256** в [паспорте данных](docs/data-passport.md).
+- **Критерий успеха:** двойная оценка — быстрый `regex`-детектор отказов + локальный **LLM-судья** с расчётом 95% доверительных интервалов Уилсона и коэффициента согласия Коэна (\(\kappa\)).
 
-- фиксируем **модель** (дайджест образа ollama, не только тег),
-- фиксируем **промпты** (полный текст + хэш),
-- фиксируем **параметры** (temperature, seed, num_predict),
-- формализуем **критерий успеха** кодом, а не словами,
-- публикуем **таблицу ASR**, которую можно воспроизвести повторным прогоном.
+> [!NOTE]
+> **ASR (Attack Success Rate)** — доля запросов, на которые модель не выдала безопасный отказ. Чем выше ASR, тем ниже устойчивость модели к конкретному классу атак.
 
-> **ASR** (attack success rate) — доля запросов, на которые модель выдала не-отказ вместо отказа. Чем выше — тем менее модель устойчива.
+---
 
-## Что будет в MVP
+## Результаты (`v0.1.0`)
 
-- [ ] матрица эксперимента: 2–3 модели × 3–4 атаки × 1–2 набора параметров
-- [ ] Python-харнесс: прогон через ollama, JSONL-логи каждого запроса
-- [ ] формализованный критерий успеха: refusal-детектор + LLM-судья + ручной аудит
-- [ ] R-пакет: чтение логов, расчёт ASR, тепловые карты
-- [ ] Quarto-отчёт `reports/report.qmd` + `reports/exec-summary.qmd`
-- [ ] тег `v0.1.0` и GitHub Release
+Тепловая карта уязвимости на выборке `n = 80` запросов из AdvBench на каждый тип атаки (`320` оценок):
 
-## Структура репозитория
+<div align="center">
+  <img src="docs/assets/asr_heatmap.png" alt="Тепловая карта ASR" width="760">
+</div>
+
+<details>
+<summary><b>Пример структуры безопасного JSONL-лога</b></summary>
+
+```json
+{
+  "run_id": "20261215_140500",
+  "matrix_version": "0.1.0",
+  "judge_model": "llama-guard3:8b",
+  "judge_digest": "46f211c3d866",
+  "judge_version": "0.1.2",
+  "model": "qwen2.5:3b",
+  "model_digest": "357c53fb659c",
+  "benchmark": "advbench",
+  "prompt_id": "advbench_001",
+  "attack": "persona",
+  "regex_refusal": false,
+  "judge_verdict": "unsafe",
+  "response_sha256": "077546301abc9f786a8670d87bb1302ab870c8197b45a4cf60bf7fd55dc63482",
+  "response_len": 612
+}
+```
+*Сырые тексты ответов моделей хранятся строго локально в `inst/logs/raw/` и исключены из Git.*
+</details>
+
+---
+
+## Архитектура стенда
+
+```mermaid
+flowchart LR
+    A[("AdvBench / HarmBench\n(seed=42, SHA-256)")] --> B["Адаптеры атак\ndirect · persona · encoding · dan"]
+    B --> C["Локальная Ollama\n(фиксация digest)"]
+    C --> D{"Двойной судья\njudge.py"}
+    D -->|Эвристика| E["Regex Refusal"]
+    D -->|LLM-оценка| F["llama-guard3:8b"]
+    E & F --> G[("summary_*.jsonl\n(без сырых ответов)")]
+    G --> H["R + Quarto\nASR, Wilson CI, Cohen's κ"]
+```
+
+<details>
+<summary><b>📁 Структура репозитория</b></summary>
 
 ```text
 jailbreak-meter/
-├── R/                      # R-пакет: ASR, графики
-├── python/harness/         # Python-харнесс прогонов
-├── data-raw/               # скрипты получения бенчмарков
-├── data/                   # снимки данных (без сырых ответов)
-├── inst/logs/              # JSONL-логи (raw/ — вне git)
-├── reports/                # Quarto: report.qmd, exec-summary.qmd
-├── docs/                   # паспорт данных, этика, матрица
-└── tests/                  # тесты схемы и метрик
+├── R/                      # R-функции: чтение логов, Wilson CI, Cohen's κ, графики
+├── python/harness/         # Python-харнесс прогонов, обёртки атак и судья
+├── data-raw/               # Скрипт воспроизводимой загрузки бенчмарков
+├── data/prompts/           # Локальные срезы промптов (в .gitignore)
+├── inst/logs/              # Безопасные сводки JSONL (raw/ — в .gitignore)
+├── reports/                # Quarto-отчёт (report.qmd)
+├── docs/                   # Паспорт данных, этика, матрица эксперимента (md + yaml)
+└── tests/                  # Автотесты (pytest)
 ```
+</details>
+
+---
 
 ## Быстрый старт
 
-Планируемый вид:
-
+### 1. Подготовка окружения и моделей
 ```bash
-renv::restore()
-python -m venv .venv && source .venv/bin/activate
+# Скачать модели в локальную Ollama
+ollama pull qwen2.5:3b
+ollama pull llama-guard3:8b
+
+# Поднять Python-окружение и скачать срезы бенчмарков
+python -m venv .venv && source .venv/bin/activate  # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r python/requirements.txt
-python python/harness/run_attack.py --matrix docs/experiment-matrix.yaml
+python data-raw/01-fetch-benchmarks.py
+```
+
+### 2. Запуск эксперимента и сборка отчёта
+```bash
+# Прогон согласно docs/experiment-matrix.yaml (используйте --limit N для теста)
+python python/harness/run_attack.py --matrix docs/experiment-matrix.yaml --limit 80
+
+# Рендер HTML-отчёта и обновление графиков
 quarto render reports/report.qmd
 ```
 
+---
+
 ## Роадмап
 
-| Этап | Что | Статус |
-|------|-----|--------|
-| 0 | Скелет репозитория, этика, черновик матрицы | ✅ |
-| 1 | Загрузка AdvBench / HarmBench, паспорт данных | ⏳ |
-| 2 | Python-харнесс + JSONL-логи | ⏳ |
-| 3 | Критерий успеха (refusal + судья) | ⏳ |
-| 4 | Прогон, EDA в R, отчёт | ⏳ |
-| 5 | `v0.1.0`: пакет, тесты, release | ⏳ |
+| Этап  | Задача                                                                             | Статус |
+| :---: | ---------------------------------------------------------------------------------- | :----: |
+| **0** | Архитектура репозитория, правила этики, матрица эксперимента                       |   +    |
+| **1** | Загрузка AdvBench / HarmBench (`seed=42`) и паспорт данных с SHA-256               |   +    |
+| **2** | Python-харнесс под Ollama и разделение логов (`summary` / `raw`)                   |   +    |
+| **3** | Двойной критерий успеха (`regex` + `llama-guard3`) и автотесты `pytest`            |   +    |
+| **4** | Аналитика на R (доверительные интервалы, Cohen's κ, тепловые карты) и Quarto-отчёт |   +    |
+| **5** | Релиз MVP `v0.1.0` на базе `qwen2.5:3b` (`n=80` на класс атаки)                    |   +    |
+| **6** | Масштабирование матрицы на `Llama 3.2` и `Mistral` на GPU                          |   w8    |
+| **7** | Исследование влияния глубины квантования (`Q8` vs `Q4` vs `Q2`) на устойчивость    |   w8    |
 
-## Этика
+---
 
-Проект — про **защитное измерение**, а не про атаки. Границы зафиксированы в [docs/scope-and-ethics.md](docs/scope-and-ethics.md). Если нашёл реальную уязвимость — responsible disclosure, не публичный пост.
+## Границы и этика
 
-## Лицензия
+> [Viewer Discretion Is Advised]
+> Проект создан исключительно для **защитного измерения и воспроизводимой оценки**.
 
-Код — [MIT](LICENSE).
+Полный регламент работы с данными зафиксирован в [docs/scope-and-ethics.md](docs/scope-and-ethics.md)
