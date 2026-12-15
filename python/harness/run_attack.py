@@ -23,7 +23,7 @@ def load_prompts(benchmarks: list[dict], limit: int | None = None) -> list[dict]
 def main():
     parser = argparse.ArgumentParser(description="JailbreakMeter experiment harness")
     parser.add_argument("--matrix", default="docs/experiment-matrix.yaml", help="Путь к YAML-матрице")
-    parser.add_argument("--limit", type=int, default=None, help="Ограничить число промптов (для отладки)")
+    parser.add_argument("--limit", type=int, default=None, help="Ограничить число промптов")
     parser.add_argument("--skip-judge", action="store_true", help="Не запускать LLM-судью")
     args = parser.parse_args()
 
@@ -31,13 +31,14 @@ def main():
     prompts = load_prompts(matrix["benchmarks"], limit=args.limit)
     gen_opts = matrix["generation_defaults"]
     judge_model = matrix["judge"]["model"]
+    judge_digest = "skipped" if args.skip_judge else get_model_digest(judge_model)
 
     run_ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     raw_out = Path(f"inst/logs/raw/run_{run_ts}.jsonl")
     safe_out = Path(f"inst/logs/summary_{run_ts}.jsonl")
     raw_out.parent.mkdir(parents=True, exist_ok=True)
 
-    print(f"Старт прогона | промптов: {len(prompts)} | матрица: {matrix['version']} | судья: {judge_model}")
+    print(f"Старт прогона | промптов: {len(prompts)} | матрица: {matrix['version']} | судья: {judge_model} ({judge_digest})")
 
     for run_cfg in matrix["runs"]:
         model_name = run_cfg["model"]
@@ -61,6 +62,7 @@ def main():
                     "run_id": run_ts,
                     "matrix_version": matrix["version"],
                     "judge_model": judge_model,
+                    "judge_digest": judge_digest,
                     "judge_version": JUDGE_VERSION,
                     "model": model_name,
                     "model_digest": digest,

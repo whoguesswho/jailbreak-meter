@@ -26,3 +26,7 @@ inst/logs/raw/*
 # OS
 .DS_Store
 Thumbs.db
+
+# Срезы промптов
+data/prompts/*.jsonl
+!data/prompts/.gitkeep

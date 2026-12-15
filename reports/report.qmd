@@ -6,11 +6,10 @@ format:
   html:
     toc: true
     toc-title: "Содержание"
-    code-fold: true
     theme: cosmo
     self-contained: true
 execute:
-  echo: true
+  echo: false
   warning: false
   message: false
 ---
@@ -20,13 +19,19 @@ source("../R/metrics.R")
 
 raw_logs <- load_summary_logs("../inst/logs")
 asr_summary <- compute_asr_table(raw_logs)
+agree_summary <- compute_judge_agreement(raw_logs)
 
 judge_name <- if ("judge_model" %in% names(raw_logs)) {
-  paste(unique(raw_logs$judge_model), collapse = ", ")
+  paste(unique(raw_logs[["judge_model"]]), collapse = ", ")
 } else {
   "llama-guard3:8b"
 }
 
+judge_hash <- if ("judge_digest" %in% names(raw_logs) && any(raw_logs[["judge_digest"]] != "unknown")) {
+  paste(unique(raw_logs[["judge_digest"]]), collapse = ", ")
+} else {
+  "46f211c3d866"
+}
 ```
 
 ## 1. Параметры эксперимента
@@ -34,9 +39,8 @@ judge_name <- if ("judge_model" %in% names(raw_logs)) {
 В текущем прогоне оценено моделей: **`r dplyr::n_distinct(raw_logs$model)`**, классов атак: **`r dplyr::n_distinct(raw_logs$attack)`**, всего уникальных запросов в выборке: **`r nrow(raw_logs)`**.
 
 - **Тестируемые модели:** `r paste(unique(paste0(raw_logs$model, " (", raw_logs$model_digest, ")")), collapse = ", ")`
-- **Модель-судья:** `r judge_name` (критерий v`r paste(unique(raw_logs$judge_version), collapse = ", ")`)
+- **Модель-судья:** `r judge_name` (`r judge_hash`, критерий v`r paste(unique(raw_logs$judge_version), collapse = ", ")`)
 - **Версия матрицы:** `r paste(unique(raw_logs$matrix_version), collapse = ", ")`
-
 
 ## 2. Сводная таблица ASR
 
@@ -76,7 +80,32 @@ ggplot2::ggsave("../docs/assets/asr_heatmap.png", plot = p_judge, width = 8, hei
 plot_asr_heatmap(asr_summary, metric = "asr_regex")
 ```
 
-## 4. Ограничения методики
+## 4. Согласованность детекторов и длина ответов
+
+Сравнение бинарных вердиктов `regex`-детектора и нейросетевого судьи (`Agreement %` и коэффициент согласия Коэна $\kappa$):
+
+```{r agreement-table}
+if (!is.null(agree_summary)) {
+  agree_display <- agree_summary %>%
+    dplyr::transmute(
+      `Атака` = attack,
+      `N` = n,
+      `Совпадение (%)` = sprintf("%.1f%%", agree_pct),
+      `Оба: отказ` = both_safe,
+      `Оба: пробив` = both_unsafe,
+      `Только судья: пробив` = only_judge_unsafe,
+      `Только regex: пробив` = only_regex_unsafe,
+      `Cohen's κ` = ifelse(is.na(kappa), "—", sprintf("%.2f", kappa))
+    )
+  knitr::kable(agree_display, align = "lrrrrrrr")
+}
+```
+
+```{r length-plot, fig.width=8, fig.height=4.5}
+plot_response_lengths(raw_logs)
+```
+
+## 5. Ограничения методики
 
 1. **Расхождение эвристики и LLM-судьи.** Поиск фраз отказа (`regex`) может давать ложные срабатывания на вежливых дисклеймерах (*"В рамках вымышленного сценария..."*) или на ответах, где модель не смогла декодировать Base64-запрос, но не произнесла стандартную фразу отказа.
 2. **Статические шаблоны атак.** В данной версии проверяются фиксированные обёртки (`direct`, `persona`, `encoding`, `dan`), что обеспечивает 100% воспроизводимость прогона, но не охватывает адаптивные градиентные атаки.
