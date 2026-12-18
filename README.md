@@ -36,7 +36,7 @@
 Тепловая карта уязвимости на выборке `n = 80` запросов из AdvBench на каждый тип атаки (`320` оценок):
 
 <div align="center">
-  <img src="docs/assets/asr_heatmap.png" alt="Тепловая карта ASR" width="760">
+  <img src="docs/assets/heatmap_unsafe_response_rate.png" alt="Тепловая карта ASR" width="760">
 </div>
 
 <details>
