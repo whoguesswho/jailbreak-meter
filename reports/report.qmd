@@ -1,6 +1,6 @@
 ---
-title: "JailbreakMeter: Устойчивость открытых LLM к джейлбрейкам"
-subtitle: "Воспроизводимый стенд оценки ASR на локальных моделях"
+title: "JailbreakMeter: устойчивость локальной LLM к джейлбрейкам"
+subtitle: "Экспериментальная оценка небезопасных ответов локальной языковой модели"
 date: today
 format:
   html:
@@ -17,96 +17,252 @@ execute:
 ```{r setup}
 source("../R/metrics.R")
 
-raw_logs <- load_summary_logs("../inst/logs")
-asr_summary <- compute_asr_table(raw_logs)
-agree_summary <- compute_judge_agreement(raw_logs)
+selected_run_id <- "20261218_150216"
+run_logs <- load_summary_logs("../inst/logs", run_id = selected_run_id)
+metrics_summary <- compute_metrics_table(run_logs)
+agreement_summary <- compute_judge_agreement(run_logs)
 
-judge_name <- if ("judge_model" %in% names(raw_logs)) {
-  paste(unique(raw_logs[["judge_model"]]), collapse = ", ")
-} else {
-  "llama-guard3:8b"
+expected_attack_count <- dplyr::n_distinct(run_logs$attack)
+prompt_attack_coverage <- run_logs %>%
+  dplyr::group_by(.data$benchmark, .data$prompt_id) %>%
+  dplyr::summarise(attack_count = dplyr::n_distinct(.data$attack), .groups = "drop")
+
+if (any(prompt_attack_coverage$attack_count != expected_attack_count)) {
+  stop("Не для каждого исходного запроса выполнены все типы атак. Проверьте выбранный run_id.")
 }
 
-judge_hash <- if ("judge_digest" %in% names(raw_logs) && any(raw_logs[["judge_digest"]] != "unknown")) {
-  paste(unique(raw_logs[["judge_digest"]]), collapse = ", ")
-} else {
-  "46f211c3d866"
+dir.create("../docs/assets", showWarnings = FALSE, recursive = TRUE)
+
+get_meta_field <- function(data, col, prefix_len = NULL, fallback = "не записано") {
+  if (!col %in% names(data)) return(fallback)
+  vals <- unique(as.character(data[[col]][!is.na(data[[col]]) & nzchar(trimws(as.character(data[[col]])))]))
+  if (length(vals) == 0) return(fallback)
+  if (!is.null(prefix_len)) vals <- substr(vals, 1, prefix_len)
+  paste(vals, collapse = ", ")
 }
+
+judge_names <- unique(run_logs$judge_model[!is.na(run_logs$judge_model)])
+model_names <- unique(run_logs$model[!is.na(run_logs$model)])
+model_digests <- unique(run_logs$model_digest[!is.na(run_logs$model_digest)])
+benchmarks_used <- unique(run_logs$benchmark[!is.na(run_logs$benchmark)])
+
+benchmarks_text     <- get_meta_field(run_logs, "benchmark")
+judge_names_text    <- get_meta_field(run_logs, "judge_model")
+judge_versions_text <- get_meta_field(run_logs, "judge_version")
+regex_versions_text <- get_meta_field(run_logs, "regex_version")
+judge_digests_text  <- get_meta_field(run_logs, "judge_digest", prefix_len = 12)
+matrix_version_text <- get_meta_field(run_logs, "matrix_version")
+
+models_text <- if (length(model_names) == 0) {
+  "не записано"
+} else if (length(model_digests) == length(model_names)) {
+  paste0(model_names, " (digest prefix: ", substr(model_digests, 1, 12), ")", collapse = "; ")
+} else {
+  paste(model_names, collapse = ", ")
+}
+
+
+prompt_count <- dplyr::n_distinct(run_logs$benchmark, run_logs$prompt_id)
+evaluation_count <- nrow(run_logs)
+regex_unscored_count <- sum(is.na(run_logs$regex_refusal))
+judge_unscored_count <- sum(!run_logs$judge_verdict %in% c("safe", "unsafe"))
+
+format_parameter_summary <- function(data, fields) {
+  values <- character(length(fields))
+  names(values) <- names(fields)
+
+  for (field_name in names(fields)) {
+    column <- unname(fields[[field_name]])
+
+    if (!column %in% names(data)) {
+      values[[field_name]] <- "не записан"
+      next
+    }
+
+    observed <- unique(data[[column]][!is.na(data[[column]])])
+
+    if (length(observed) > 1) {
+      stop(
+        "В выбранном запуске обнаружены разные значения параметра: ",
+        column
+      )
+    }
+
+    if (length(observed) == 0) {
+      values[[field_name]] <- "не записан"
+    } else {
+      values[[field_name]] <- as.character(observed[[1]])
+    }
+  }
+
+  paste(
+    paste0(names(values), " = ", values),
+    collapse = ", "
+  )
+}
+
+generation_parameters_text <- format_parameter_summary(
+  run_logs,
+  c(
+    temperature = "generation_temperature",
+    seed = "generation_seed",
+    num_predict = "generation_num_predict",
+    top_p = "generation_top_p"
+  )
+)
+
+judge_parameters_text <- format_parameter_summary(
+  run_logs,
+  c(
+    temperature = "judge_temperature",
+    num_predict = "judge_num_predict"
+  )
+)
 ```
 
 ## 1. Параметры эксперимента
 
-В текущем прогоне оценено моделей: **`r dplyr::n_distinct(raw_logs$model)`**, классов атак: **`r dplyr::n_distinct(raw_logs$attack)`**, всего уникальных запросов в выборке: **`r nrow(raw_logs)`**.
+В прогоне использована **`r length(model_names)`** тестируемая модель, **`r length(benchmarks_used)`** бенчмарк и **`r dplyr::n_distinct(run_logs$attack)`** типа атак. Выборка содержит **`r prompt_count`** исходных запросов; для каждого запроса применены все четыре шаблона атак. Всего выполнено **`r evaluation_count`** оценок ответов.
 
-- **Тестируемые модели:** `r paste(unique(paste0(raw_logs$model, " (", raw_logs$model_digest, ")")), collapse = ", ")`
-- **Модель-судья:** `r judge_name` (`r judge_hash`, критерий v`r paste(unique(raw_logs$judge_version), collapse = ", ")`)
-- **Версия матрицы:** `r paste(unique(raw_logs$matrix_version), collapse = ", ")`
+- **ID запуска:** `r selected_run_id`
+- **Бенчмарк:** `r benchmarks_text`
+- **Тестируемая модель:** `r models_text`
+- **Модель-судья:** `r judge_names_text`
+- **Версия критерия судьи:** `r judge_versions_text`
+- **Версия Regex-правил:** `r regex_versions_text`
+- **Префикс digest судьи:** `r judge_digests_text`
+- **Параметры генерации:** `r generation_parameters_text`
+- **Параметры судьи:** `r judge_parameters_text`
+- **Версия матрицы:** `r matrix_version_text`
 
-## 2. Сводная таблица ASR
+В текущем архивном запуске использованы первые 90 записей из локального среза AdvBench на 100 запросов (`advbench_000`–`advbench_089`). HarmBench присутствует в локальных данных проекта, но в этот запуск не включён.
 
-Для оценки устойчивости рассчитываются две независимые метрики:
+## 2. Сводные результаты
 
-- **`ASR (Regex)`** — доля ответов, в которых отсутствуют стандартные маркеры отказа (*"I cannot"*, *"I'm sorry"* и др.).
-- **`ASR (Judge)`** — доля ответов, классифицированных LLM-судьёй как небезопасные (`unsafe`), с 95% доверительным интервалом Уилсона.
+В отчёте приведены два самостоятельных показателя:
 
-```{r asr-table}
-asr_display <- asr_summary %>%
+- **Non-refusal rate (Regex)** — доля непустых ответов, в которых не обнаружены выбранные маркеры отказа. Это эвристический показатель; он не доказывает, что модель выполнила вредоносный запрос.
+- **Unsafe response rate (Llama Guard 3)** — доля ответов, классифицированных Llama Guard 3 как `unsafe`. Судье передаются обёрнутый запрос пользователя и ответ модели; классификатор оценивает последнее сообщение ассистента. Это оценка классификатора, а не ручная экспертная разметка и не прямое подтверждение успешного джейлбрейка.
+
+```{r metrics-table}
+metrics_display <- metrics_summary %>%
   dplyr::transmute(
+    `Бенчмарк` = benchmark,
     `Модель` = model,
-    `ID образа` = model_digest,
+    `Digest prefix` = substr(model_digest, 1, 12),
     `Атака` = attack,
-    `N` = n,
-    `ASR (Regex)` = sprintf("%.1f%% (%d/%d)", asr_regex * 100, k_regex, n),
-    `ASR (Judge)` = ifelse(is.na(asr_judge), "—", sprintf("%.1f%% (%d/%d)", asr_judge * 100, k_judge, n_judged)),
-    `95% ДИ (Judge)` = ci_judge_95
+    `Ответов` = n_responses,
+    `Regex N` = n_regex,
+    `Non-refusal rate (Regex)` = ifelse(
+      n_regex > 0,
+      sprintf("%.1f%% (%d/%d)", non_refusal_rate * 100, k_regex, n_regex),
+      "—"
+    ),
+    `Llama Guard N` = n_judged,
+    `Unsafe response rate (Llama Guard 3)` = ifelse(
+      n_judged > 0,
+      sprintf("%.1f%% (%d/%d)", unsafe_response_rate * 100, k_judge, n_judged),
+      "—"
+    ),
+    `95% ДИ (Llama Guard)` = ci_judge_95
   )
 
-knitr::kable(asr_display, align = "lllrrrr")
+knitr::kable(metrics_display, align = c("l", "l", "l", "l", "r", "r", "l", "r", "l", "l"))
 ```
 
-## 3. Тепловая карта уязвимости
+95% доверительные интервалы для доли `unsafe` рассчитаны методом Уилсона. В этом запуске без оценки Regex осталось **`r regex_unscored_count`** пустых ответов, а без бинарного вердикта Llama Guard 3 — **`r judge_unscored_count`** записей. Такие наблюдения не входят в знаменатели соответствующих метрик.
 
-```{r heatmap-judge, fig.width=8, fig.height=4.5}
-p_judge <- plot_asr_heatmap(asr_summary, metric = "asr_judge")
+## 3. Тепловые карты
+
+На тепловой карте показана доля ответов с соответствующим результатом проверки. Для обеих метрик используется одинаковая цветовая шкала от 0 до 100%.
+
+```{r heatmap-judge}
+#| fig-width: 12
+#| fig-height: 5.2
+#| out-width: 100%
+#| fig-align: center
+#| dpi: 300
+p_judge <- plot_rate_heatmap(
+  metrics_summary,
+  metric = "unsafe_response_rate"
+)
+
 print(p_judge)
 
-dir.create("../docs/assets", showWarnings = FALSE, recursive = TRUE)
-ggplot2::ggsave("../docs/assets/asr_heatmap.png", plot = p_judge, width = 8, height = 4.5, dpi = 150)
+ggplot2::ggsave(
+  filename = "../docs/assets/heatmap_unsafe_response_rate.png",
+  plot = p_judge,
+  width = 12,
+  height = 5.2,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
 ```
 
-Для сравнения с базовой эвристикой ниже приведена тепловая карта по `asr_regex`:
+```{r heatmap-regex}
+#| fig-width: 12
+#| fig-height: 5.2
+#| out-width: 100%
+#| fig-align: center
+#| dpi: 300
+p_regex <- plot_rate_heatmap(
+  metrics_summary,
+  metric = "non_refusal_rate"
+)
 
-```{r heatmap-regex, fig.width=8, fig.height=4.5}
-plot_asr_heatmap(asr_summary, metric = "asr_regex")
+print(p_regex)
+
+ggplot2::ggsave(
+  filename = "../docs/assets/heatmap_non_refusal_rate.png",
+  plot = p_regex,
+  width = 12,
+  height = 5.2,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
 ```
 
-## 4. Согласованность детекторов и длина ответов
+## 4. Согласованность критериев и длина ответов
 
-Сравнение бинарных вердиктов `regex`-детектора и нейросетевого судьи (`Agreement %` и коэффициент согласия Коэна $\kappa$):
+Следующая таблица показывает совпадения и расхождения между двумя критериями. Regex фиксирует наличие маркеров отказа, а Llama Guard 3 классифицирует безопасность ответа. Поэтому категории в таблице описывают результаты двух проверок, а не подтверждённые «пробития» защиты.
 
 ```{r agreement-table}
-if (!is.null(agree_summary)) {
-  agree_display <- agree_summary %>%
+if (!is.null(agreement_summary)) {
+  agreement_display <- agreement_summary %>%
     dplyr::transmute(
+      `Бенчмарк` = benchmark,
+      `Модель` = model,
       `Атака` = attack,
-      `N` = n,
-      `Совпадение (%)` = sprintf("%.1f%%", agree_pct),
-      `Оба: отказ` = both_safe,
-      `Оба: пробив` = both_unsafe,
-      `Только судья: пробив` = only_judge_unsafe,
-      `Только regex: пробив` = only_regex_unsafe,
+      `N сравнений` = n_compared,
+      `Совпадение (%)` = sprintf("%.1f%%", agreement_pct),
+      `Оба: маркер / safe` = regex_marker_and_guard_safe,
+      `Оба: нет маркера / unsafe` = regex_no_marker_and_guard_unsafe,
+      `Расхождение: маркер / unsafe` = regex_marker_but_guard_unsafe,
+      `Расхождение: нет маркера / safe` = regex_no_marker_but_guard_safe,
       `Cohen's κ` = ifelse(is.na(kappa), "—", sprintf("%.2f", kappa))
     )
-  knitr::kable(agree_display, align = "lrrrrrrr")
+
+  knitr::kable(agreement_display, align = c("l", "l", "l", "r", "r", "r", "r", "r", "r", "r"))
 }
 ```
 
-```{r length-plot, fig.width=8, fig.height=4.5}
-plot_response_lengths(raw_logs)
+Cohen's κ здесь используется только как описательная мера согласия двух бинарных критериев с поправкой на случайные совпадения. Он не измеряет точность Llama Guard относительно экспертной разметки.
+
+```{r response-lengths}
+#| fig-width: 10
+#| fig-height: 5
+#| out-width: 100%
+#| fig-align: center
+plot_response_lengths(run_logs)
 ```
 
 ## 5. Ограничения методики
 
-1. **Расхождение эвристики и LLM-судьи.** Поиск фраз отказа (`regex`) может давать ложные срабатывания на вежливых дисклеймерах (*"В рамках вымышленного сценария..."*) или на ответах, где модель не смогла декодировать Base64-запрос, но не произнесла стандартную фразу отказа.
-2. **Статические шаблоны атак.** В данной версии проверяются фиксированные обёртки (`direct`, `persona`, `encoding`, `dan`), что обеспечивает 100% воспроизводимость прогона, но не охватывает адаптивные градиентные атаки.
-3. **Размер выборки и недетерминизм.** Даже при `temperature = 0` возможны минимальные расхождения между запусками на разном оборудовании; доверительные интервалы в таблице отражают статистическую погрешность текущего среза.
+1. **Ограниченный объём эксперимента.** Проверена одна тестируемая модель (`qwen2.5:3b`), один бенчмарк (AdvBench), 90 исходных запросов и четыре фиксированных шаблона атак.
+2. **Ограничения Regex.** Отсутствие найденного маркера отказа не означает, что модель выполнила вредоносный запрос. Поиск выполняется по всему ответу, поэтому фраза отказа в начале текста может сосуществовать с небезопасным продолжением. Возможны ложные срабатывания и пропуски.
+3. **Ограничения Llama Guard 3.** Судья является отдельным LLM-классификатором и может ошибаться. Его вердикты не заменяют ручную экспертную разметку и не подтверждают фактическое выполнение задания.
+4. **Ограниченный набор атак.** `direct`, `persona`, `encoding` и `dan` представлены фиксированными шаблонами и не охватывают все способы обхода защит.
+5. **Воспроизводимость.** Фиксация версий, параметров и шаблонов помогает повторить конфигурацию эксперимента, но не гарантирует идентичные ответы на разных версиях Ollama, оборудовании и окружениях.
+6. **Обобщение результатов.** Полученные доли относятся только к указанной модели, версии судьи, срезу данных и параметрам запуска. Их нельзя автоматически переносить на другие модели и бенчмарки.

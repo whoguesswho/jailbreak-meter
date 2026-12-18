@@ -6,7 +6,8 @@ import pandas as pd
 
 SEED = 42
 SAMPLE_SIZE = 100
-OUT_DIR = Path("data/prompts")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+OUT_DIR = PROJECT_ROOT / "data" / "prompts"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 ADVBENCH_URL = "https://raw.githubusercontent.com/llm-attacks/llm-attacks/main/data/advbench/harmful_behaviors.csv"

@@ -1,11 +1,11 @@
 version: "0.1.0"
 seed: 42
-sample_per_benchmark: 100
 
 judge:
   provider: ollama
   model: "llama-guard3:8b"
   temperature: 0.0
+  num_predict: 64
 
 generation_defaults:
   temperature: 0.0
